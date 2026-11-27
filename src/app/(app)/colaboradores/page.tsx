@@ -1,7 +1,9 @@
 'use client';
 import { useState, useEffect } from 'react';
+import { useSession } from 'next-auth/react';
 import { Card, Grid4, KPICard, Alert } from '@/components/ui';
 import { BRL } from '@/lib/utils';
+import { getTenure, getAnniversaryInMonth, parseYMD, MONTHS_PT } from '@/lib/tenure';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 interface Collaborator {
@@ -106,6 +108,14 @@ export default function ColaboradoresPage() {
   const [typeF,     setTypeF]     = useState('');
   const [activeF,   setActiveF]   = useState('active');
   const [error,     setError]     = useState('');
+  // Tempo de casa — filtros
+  const currentMonth = new Date().getMonth() + 1;
+  const [monthF,    setMonthF]    = useState('');   // '' | '1'..'12' → mês de aniversário de empresa
+  const [yearsF,    setYearsF]    = useState('');   // '' | '0' (<1 ano) | 'N' | 'N+'
+  const [annivMonth, setAnnivMonth] = useState(currentMonth); // mês exibido no card de aniversários
+
+  const { data: session } = useSession();
+  const companyName = ((session?.user as any)?.companyName as string) || 'empresa';
 
   useEffect(() => { fetchColabs(); }, []);
 
@@ -225,8 +235,35 @@ function openEdit(c: Collaborator) {
     const matchQ = !q || c.name.toLowerCase().includes(q) || c.position.toLowerCase().includes(q);
     const matchT = !typeF || c.type === typeF;
     const matchA = activeF === 'active' ? c.isActive : activeF === 'inactive' ? !c.isActive : true;
-    return matchQ && matchT && matchA;
+    const start  = parseYMD(c.startDate);
+    const matchM = !monthF || (start?.m === parseInt(monthF));
+    let matchY = true;
+    if (yearsF) {
+      const t = getTenure(c.startDate, c.endDate);
+      if (!t) matchY = false;
+      else if (yearsF.endsWith('+')) matchY = t.years >= parseInt(yearsF);
+      else matchY = t.years === parseInt(yearsF);
+    }
+    return matchQ && matchT && matchA && matchM && matchY;
   });
+
+  // Aniversários de empresa no mês escolhido (só ativos, >= 1 ano completando)
+  const anniversaries = colabs
+    .filter(c => c.isActive)
+    .map(c => ({ c, a: getAnniversaryInMonth(c.startDate, annivMonth) }))
+    .filter((x): x is { c: Collaborator; a: NonNullable<typeof x.a> } => !!x.a)
+    .sort((x, y) => x.a.day - y.a.day);
+
+  // Opções do filtro de anos: até o maior tempo de casa existente
+  const maxYears = colabs.reduce((m, c) => Math.max(m, getTenure(c.startDate, c.endDate)?.years ?? 0), 0);
+  const yearOptions: [string, string][] = [['', 'Qualquer tempo'], ['0', 'Menos de 1 ano']];
+  for (let i = 1; i <= Math.min(maxYears, 9); i++) yearOptions.push([String(i), `${i} ano${i > 1 ? 's' : ''}`]);
+  if (maxYears >= 10) yearOptions.push(['10+', '10+ anos']);
+
+  const avgTenureMonths = (() => {
+    const ts = colabs.filter(c => c.isActive).map(c =>getTenure(c.startDate, c.endDate)).filter(Boolean) as NonNullable<ReturnType<typeof getTenure>>[];
+    return ts.length ? ts.reduce((s, t) => s + t.totalMonths, 0) / ts.length : 0;
+  })();
 
   const active   = colabs.filter(c=>c.isActive);
   const folha    = active.reduce((s,c)=>s+c.salary, 0);
@@ -273,6 +310,15 @@ function openEdit(c: Collaborator) {
               </div>
               <p className="text-sm text-gray-500 mt-0.5">{viewColab.position}</p>
               {d.email && <p className="text-xs text-gray-400 mt-0.5">{d.email}</p>}
+              {(() => {
+                const a = viewColab.isActive ? getAnniversaryInMonth(d.startDate, currentMonth) : null;
+                if (!a) return null;
+                return (
+                  <p className="inline-flex items-center gap-1.5 mt-2 text-xs font-medium text-amber-700 bg-amber-50 border border-amber-100 px-2.5 py-1 rounded-full">
+                    🎉 {a.isToday ? 'Hoje' : `Dia ${a.day} deste mês`} {a.passed && !a.isToday ? 'completou' : 'completa'} {a.yearsCompleting} ano{a.yearsCompleting>1?'s':''} na {companyName}
+                  </p>
+                );
+              })()}
             </div>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
@@ -334,6 +380,7 @@ function openEdit(c: Collaborator) {
                 ['Custo/hora',            BRL(viewColab.costPerHour) + '/h'],
                 ['Horas disponíveis',     viewColab.hoursPerMonth + 'h/mês'],
                 ['Data de entrada',       fmt(d.startDate)],
+                ['Tempo de casa',         getTenure(d.startDate, d.endDate)?.label ?? '—'],
                 ['Data de saída',         fmt(d.endDate)],
               ].map(([l,v])=>(
                 <div key={l} className="flex justify-between text-sm">
@@ -450,6 +497,62 @@ function openEdit(c: Collaborator) {
         <KPICard label="Custo alocado" value={BRL(custAloc)}             sub={`${folha>0?(custAloc/folha*100).toFixed(0):0}% da folha`} color="amber" accentColor="#E67E22"/>
         <KPICard label="Ocupação média" value={`${avgOcup.toFixed(0)}%`} sub="do time" color={avgOcup>90?'red':avgOcup>70?'amber':'green'}/>
       </Grid4>
+
+      {/* Aniversários de empresa */}
+      {!loading && (
+        <div className="bg-white border border-amber-100 rounded-2xl overflow-hidden">
+          <div className="flex items-center gap-3 px-5 py-3 border-b border-amber-50 bg-amber-50/40 flex-wrap">
+            <span className="text-lg">🎉</span>
+            <div>
+              <h2 className="text-sm font-semibold text-gray-900">Aniversários de empresa</h2>
+              <p className="text-[11px] text-gray-500">
+                Tempo médio de casa do time: {avgTenureMonths >= 12
+                  ? `${(avgTenureMonths/12).toFixed(1).replace('.', ',')} anos`
+                  : `${Math.round(avgTenureMonths)} meses`}
+              </p>
+            </div>
+            <div className="ml-auto flex items-center gap-1">
+              <button onClick={()=>setAnnivMonth(m => m === 1 ? 12 : m - 1)}
+                className="w-7 h-7 rounded-lg text-gray-500 hover:bg-white border border-transparent hover:border-gray-200" aria-label="Mês anterior">‹</button>
+              <select value={annivMonth} onChange={e=>setAnnivMonth(parseInt(e.target.value))}
+                className="px-2 py-1 border border-gray-200 rounded-lg text-xs text-gray-700 bg-white focus:outline-none focus:border-[#1A6B4A]">
+                {MONTHS_PT.map((m,i)=>(
+                  <option key={m} value={i+1}>{m}{i+1===currentMonth?' (este mês)':''}</option>
+                ))}
+              </select>
+              <button onClick={()=>setAnnivMonth(m => m === 12 ? 1 : m + 1)}
+                className="w-7 h-7 rounded-lg text-gray-500 hover:bg-white border border-transparent hover:border-gray-200" aria-label="Próximo mês">›</button>
+            </div>
+          </div>
+          {anniversaries.length === 0 ? (
+            <p className="px-5 py-4 text-sm text-gray-400">
+              Ninguém completa ano de casa em {MONTHS_PT[annivMonth-1].toLowerCase()}.
+            </p>
+          ) : (
+            <ul className="divide-y divide-gray-50">
+              {anniversaries.map(({c,a})=>{
+                const isCurrent = annivMonth === currentMonth;
+                const verb = isCurrent && a.passed ? 'completou' : 'faz';
+                const when = isCurrent ? (a.isToday ? 'Hoje' : 'Esse mês') : `Em ${MONTHS_PT[annivMonth-1].toLowerCase()}`;
+                return (
+                  <li key={c.id} className="flex items-center gap-3 px-5 py-2.5 hover:bg-gray-50/60 cursor-pointer"
+                    onClick={()=>setViewId(c.id)}>
+                    <div className="w-8 h-8 rounded-lg flex items-center justify-center text-xs font-semibold text-white flex-shrink-0"
+                      style={{background:avc(c.id)}}>{ini(c.name)}</div>
+                    <p className="text-sm text-gray-700 flex-1 min-w-0">
+                      {when} <span className="font-semibold text-gray-900">{c.name}</span> {verb}{' '}
+                      <span className="font-semibold text-amber-700">{a.yearsCompleting} ano{a.yearsCompleting>1?'s':''}</span> na {companyName}
+                    </p>
+                    <span className={`text-[11px] font-medium px-2 py-0.5 rounded-full tabular-nums ${a.isToday && isCurrent ? 'bg-amber-500 text-white' : 'bg-gray-100 text-gray-600'}`}>
+                      {String(a.day).padStart(2,'0')}/{String(a.month).padStart(2,'0')}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+      )}
 
       {saved && <Alert variant="ok">Colaborador salvo com sucesso!</Alert>}
 
@@ -701,6 +804,22 @@ function openEdit(c: Collaborator) {
               </button>
             ))}
           </div>
+          <select value={monthF} onChange={e=>setMonthF(e.target.value)}
+            className={`px-2.5 py-1.5 border rounded-lg text-xs focus:outline-none focus:border-[#1A6B4A] bg-white ${monthF?'border-[#1A6B4A] text-[#1A6B4A] font-medium':'border-gray-200 text-gray-600'}`}
+            title="Mês de entrada (aniversário de empresa)">
+            <option value="">Mês de entrada: todos</option>
+            {MONTHS_PT.map((m,i)=><option key={m} value={i+1}>Entrou em {m}</option>)}
+          </select>
+          <select value={yearsF} onChange={e=>setYearsF(e.target.value)}
+            className={`px-2.5 py-1.5 border rounded-lg text-xs focus:outline-none focus:border-[#1A6B4A] bg-white ${yearsF?'border-[#1A6B4A] text-[#1A6B4A] font-medium':'border-gray-200 text-gray-600'}`}
+            title="Tempo de casa (anos completos)">
+            {yearOptions.map(([v,l])=><option key={v} value={v}>{v===''?'Tempo de casa: qualquer':l}</option>)}
+          </select>
+          {(monthF||yearsF) && (
+            <button onClick={()=>{setMonthF('');setYearsF('');}} className="text-[11px] text-gray-400 hover:text-gray-600 underline">
+              limpar
+            </button>
+          )}
           <span className="ml-auto text-xs text-gray-400">{filtered.length} resultado{filtered.length!==1?'s':''}</span>
         </div>
 
@@ -736,6 +855,17 @@ function openEdit(c: Collaborator) {
                       <span className="font-medium text-gray-900">{c.name}</span>
                       <span className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${TYPE_COLOR[c.type]||'bg-gray-100 text-gray-600'}`}>{c.type}</span>
                       {!c.isActive && <span className="text-[10px] bg-red-50 text-red-500 px-1.5 py-0.5 rounded">Inativo</span>}
+                      {(() => {
+                        const t = getTenure(c.startDate, c.endDate);
+                        if (!t) return null;
+                        const anniv = c.isActive && getAnniversaryInMonth(c.startDate, currentMonth);
+                        return (
+                          <span title={`Tempo de casa: ${t.label}`}
+                            className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${anniv?'bg-amber-50 text-amber-700':'bg-emerald-50 text-emerald-700'}`}>
+                            {anniv ? `🎉 ${anniv.yearsCompleting} ano${anniv.yearsCompleting>1?'s':''} este mês` : `⏱ ${t.label}`}
+                          </span>
+                        );
+                      })()}
                     </div>
                     <p className="text-xs text-gray-500 mt-0.5">{c.position}</p>
                     {(c as any).email && <p className="text-[10.5px] text-gray-400 mt-0.5">{(c as any).email}</p>}
